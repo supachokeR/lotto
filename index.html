@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Event2Lotto AI — แปลงเหตุการณ์เป็นเลข</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Sarabun', sans-serif; }
+    .glass { background: rgba(255,255,255,.76); backdrop-filter: blur(16px); }
+    .number-card { box-shadow: 0 18px 40px rgba(5, 150, 105, .22); }
+    .soft-bg {
+      background:
+        radial-gradient(circle at top left, rgba(20,184,166,.18), transparent 35%),
+        radial-gradient(circle at bottom right, rgba(16,185,129,.16), transparent 32%),
+        linear-gradient(135deg, #f8fafc 0%, #eefdf8 100%);
+    }
+  </style>
+</head>
+<body class="soft-bg min-h-screen text-slate-800">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useMemo, useState } = React;
+
+    const ENGINES = [
+      {
+        id: 'fusion',
+        name: 'All-in Fusion',
+        tag: 'แนะนำ',
+        desc: 'รวม Event Hash + วันที่ + Chaos + สมดุลคู่/คี่ ต่ำ/สูง แล้วจัดอันดับเลข'
+      },
+      {
+        id: 'eventHash',
+        name: 'Event Hash',
+        tag: 'เร็ว',
+        desc: 'แปลงตัวอักษรในเหตุการณ์เป็นรหัสตัวเลข แล้วใช้ค่า hash เป็น seed'
+      },
+      {
+        id: 'thaiText',
+        name: 'Thai Text Sum',
+        tag: 'ภาษาไทย',
+        desc: 'ให้น้ำหนักสระ วรรณยุกต์ พยัญชนะ และตัวเลขไทย/อารบิกในข้อความ'
+      },
+      {
+        id: 'dateMix',
+        name: 'Date Mix',
+        tag: 'เวลา',
+        desc: 'ผสมเหตุการณ์กับวัน เดือน ปี เวลา เพื่อให้เลขเปลี่ยนตามงวด/วันที่วิเคราะห์'
+      },
+      {
+        id: 'chaos',
+        name: 'Chaos Map',
+        tag: 'สุ่มลึก',
+        desc: 'ใช้ Logistic Map สร้างเลขกระจายจาก seed เดียวกัน'
+      },
+      {
+        id: 'balance',
+        name: 'Balance Filter',
+        tag: 'คุมรูปแบบ',
+        desc: 'เลือกเลขที่สมดุลระหว่าง ต่ำ/สูง และ คู่/คี่ ลดเลขที่กระจุกเกินไป'
+      }
+    ];
+
+    const LOTTO_TYPES = [
+      'รัฐบาลไทย',
+      'ออมสิน',
+      'ธ.ก.ส.',
+      'ลาวพัฒนา',
+      'ลาว VIP',
+      'ลาวสามัคคี',
+      'ฮานอย',
+      'ฮานอย VIP'
+    ];
+
+    const toThaiDateInput = () => {
+      const d = new Date();
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+
+    const normalizeThaiDigits = (text) => {
+      const thaiDigits = '๐๑๒๓๔๕๖๗๘๙';
+      return String(text || '').replace(/[๐-๙]/g, ch => thaiDigits.indexOf(ch));
+    };
+
+    const cleanText = (text) => normalizeThaiDigits(text)
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+
+    const cyrb53 = (str, seed = 0) => {
+      let h1 = 0xdeadbeef ^ seed;
+      let h2 = 0x41c6ce57 ^ seed;
+      for (let i = 0, ch; i < str.length; i++) {
+        ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+    };
+
+    const mulberry32 = (seed) => {
+      let a = seed >>> 0;
+      return function() {
+        a += 0x6D2B79F5;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    const sumDigits = (value) => String(Math.abs(value)).split('').reduce((s, x) => s + Number(x || 0), 0);
+
+    const digitRoot = (n) => {
+      let x = Math.abs(Number(n) || 0);
+      while (x >= 10) x = sumDigits(x);
+      return x;
+    };
+
+    const charValue = (ch, index) => {
+      const code = ch.codePointAt(0) || 0;
+      const isDigit = /[0-9]/.test(ch);
+      const isThaiTone = /[่้๊๋์]/.test(ch);
+      const isThaiVowel = /[ะาิีึืุูเแโใไำ]/.test(ch);
+      let base = code % 10;
+      if (isDigit) base += Number(ch) * 3;
+      if (isThaiTone) base += 7;
+      if (isThaiVowel) base += 4;
+      return (base + index) % 10;
+    };
+
+    const eventToDigits = (eventText) => {
+      const text = cleanText(eventText);
+      if (!text) return [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+      const digits = [];
+      [...text].forEach((ch, i) => digits.push(charValue(ch, i)));
+      return digits;
+    };
+
+    const buildScore = ({ eventText, dateText, lottoType, engine }) => {
+      const text = cleanText(eventText);
+      const dateDigits = String(dateText || '').replace(/\D/g, '').split('').map(Number);
+      const eventDigits = eventToDigits(text);
+      const seedBase = `${text}|${dateText}|${lottoType}|${engine}`;
+      const seed = cyrb53(seedBase) % 4294967295;
+      const rand = mulberry32(seed);
+      const score = Array(10).fill(0);
+
+      const add = (d, value) => {
+        const n = ((Number(d) % 10) + 10) % 10;
+        score[n] += value;
+      };
+
+      const addNeighbor = (d, value) => {
+        add(d, value);
+        add(d + 1, value * 0.38);
+        add(d - 1, value * 0.32);
+        add(d + 2, value * 0.18);
+        add(d - 2, value * 0.15);
+      };
+
+      // 1) Base from event letters
+      eventDigits.forEach((d, i) => {
+        const positionBoost = i === 0 || i === eventDigits.length - 1 ? 1.45 : 1;
+        addNeighbor(d, 1.2 * positionBoost);
+      });
+
+      // 2) Date influence
+      dateDigits.forEach((d, i) => addNeighbor(d, engine === 'dateMix' ? 1.35 : 0.62));
+
+      // 3) Formula-specific transformation
+      const textHash = cyrb53(text || 'empty', 17);
+      const dateHash = cyrb53(String(dateText || ''), 29);
+      const typeHash = cyrb53(lottoType || 'lotto', 41);
+      const eventSum = eventDigits.reduce((a, b) => a + b, 0);
+      const dateSum = dateDigits.reduce((a, b) => a + b, 0);
+      const first = eventDigits[0] ?? 0;
+      const last = eventDigits[eventDigits.length - 1] ?? 0;
+
+      if (engine === 'eventHash' || engine === 'fusion') {
+        addNeighbor(textHash % 10, 3.2);
+        addNeighbor(Math.floor(textHash / 10) % 10, 2.6);
+        addNeighbor((first + last) % 10, 2.1);
+        addNeighbor((first * 7 + last * 3 + eventDigits.length) % 10, 2.2);
+      }
+
+      if (engine === 'thaiText' || engine === 'fusion') {
+        addNeighbor(eventSum % 10, 2.8);
+        addNeighbor(digitRoot(eventSum + text.length), 2.2);
+        addNeighbor((eventSum + first * 2 + last * 3) % 10, 2.4);
+        [...text].forEach((ch, i) => {
+          if (/[ก-ฮ]/.test(ch)) add((ch.codePointAt(0) + i) % 10, 0.45);
+          if (/[ะาิีึืุูเแโใไำ่้๊๋์]/.test(ch)) add((ch.codePointAt(0) + 5 + i) % 10, 0.38);
+        });
+      }
+
+      if (engine === 'dateMix' || engine === 'fusion') {
+        addNeighbor((dateSum + eventSum) % 10, 2.7);
+        addNeighbor((dateHash + textHash) % 10, 2.4);
+        addNeighbor((Number(String(dateText).slice(-2)) + eventDigits.length) % 10, 1.8);
+      }
+
+      if (engine === 'chaos' || engine === 'fusion') {
+        let x = ((seed % 100000) + 1) / 100001;
+        const r = 3.89 + (typeHash % 10) / 100;
+        for (let i = 0; i < 36; i++) {
+          x = r * x * (1 - x);
+          const d = Math.floor(Math.abs(x) * 10) % 10;
+          add(d, i < 12 ? 0.62 : 0.33);
+        }
+      }
+
+      if (engine === 'balance' || engine === 'fusion') {
+        // Reward balanced distribution: 0-4 low, 5-9 high, and odd/even coverage.
+        const lowCount = eventDigits.filter(d => d <= 4).length;
+        const highCount = eventDigits.length - lowCount;
+        const evenCount = eventDigits.filter(d => d % 2 === 0).length;
+        const oddCount = eventDigits.length - evenCount;
+        const needHigh = lowCount >= highCount;
+        const needOdd = evenCount >= oddCount;
+        for (let d = 0; d <= 9; d++) {
+          if (needHigh && d >= 5) add(d, 1.1);
+          if (!needHigh && d <= 4) add(d, 1.1);
+          if (needOdd && d % 2 === 1) add(d, 0.85);
+          if (!needOdd && d % 2 === 0) add(d, 0.85);
+        }
+      }
+
+      // Small deterministic random shake, not pure random.
+      for (let d = 0; d <= 9; d++) add(d, rand() * 0.9);
+
+      return { score, seed, eventDigits };
+    };
+
+    const makePairScore = (a, b, score, rand) => {
+      const tens = Number(a);
+      const ones = Number(b);
+      let s = score[tens] * 1.15 + score[ones];
+      if (tens === ones) s += 0.75;
+      if ((tens <= 4 && ones >= 5) || (tens >= 5 && ones <= 4)) s += 0.45;
+      if ((tens % 2) !== (ones % 2)) s += 0.32;
+      s += rand() * 0.3;
+      return s;
+    };
+
+    const generateNumbers = ({ eventText, dateText, lottoType, engine }) => {
+      const { score, seed, eventDigits } = buildScore({ eventText, dateText, lottoType, engine });
+      const rand = mulberry32(seed ^ 0x9e3779b9);
+
+      const digitRank = score.map((s, d) => ({ d, s })).sort((a, b) => b.s - a.s);
+      const mainDigits = digitRank.slice(0, 3).map(x => x.d);
+      const supportDigits = digitRank.slice(3, 7).map(x => x.d);
+
+      const pairCandidates = [];
+      for (let a = 0; a <= 9; a++) {
+        for (let b = 0; b <= 9; b++) {
+          const value = `${a}${b}`;
+          pairCandidates.push({ value, score: makePairScore(a, b, score, rand) });
+        }
+      }
+
+      // Add event-derived candidates bonus.
+      for (let i = 0; i < eventDigits.length - 1; i++) {
+        const value = `${eventDigits[i]}${eventDigits[i + 1]}`;
+        const hit = pairCandidates.find(x => x.value === value);
+        if (hit) hit.score += 2.2;
+      }
+
+      const pairs = pairCandidates
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 12);
+
+      const pickDiverse = (items, count, size) => {
+        const selected = [];
+        const used = new Set();
+        for (const item of items) {
+          const chars = item.value.split('');
+          const diversityKey = chars.sort().join('');
+          if (selected.length < count && !used.has(diversityKey)) {
+            selected.push(item.value.padStart(size, '0'));
+            used.add(diversityKey);
+          }
+        }
+        return selected;
+      };
+
+      const twoDigits = pickDiverse(pairs, 2, 2);
+
+      const tripleCandidates = [];
+      for (let a = 0; a <= 9; a++) {
+        for (let b = 0; b <= 9; b++) {
+          for (let c = 0; c <= 9; c++) {
+            const lowHighBonus = ((a <= 4 && b >= 5) || (b <= 4 && c >= 5) || (a >= 5 && c <= 4)) ? 0.35 : 0;
+            const oddEvenBonus = ((a % 2) !== (b % 2) || (b % 2) !== (c % 2)) ? 0.25 : 0;
+            const repeatPenalty = (a === b && b === c) ? -0.7 : 0;
+            const s = score[a] * 1.15 + score[b] * 0.95 + score[c] * 1.05 + lowHighBonus + oddEvenBonus + repeatPenalty + rand() * 0.35;
+            tripleCandidates.push({ value: `${a}${b}${c}`, score: s });
+          }
+        }
+      }
+
+      // Boost triples formed from main + support digits.
+      tripleCandidates.forEach(item => {
+        const ds = item.value.split('').map(Number);
+        const mainCount = ds.filter(d => mainDigits.includes(d)).length;
+        const supportCount = ds.filter(d => supportDigits.includes(d)).length;
+        item.score += mainCount * 0.85 + supportCount * 0.35;
+      });
+
+      const threeDigits = pickDiverse(tripleCandidates.sort((a, b) => b.score - a.score), 2, 3);
+
+      return {
+        seed,
+        digitRank,
+        mainDigits,
+        supportDigits,
+        twoDigits,
+        threeDigits,
+        score
+      };
+    };
+
+    function App() {
+      const [eventText, setEventText] = useState('ฝันเห็นงูใหญ่สีทอง เลื้อยเข้าบ้านตอนเช้า');
+      const [dateText, setDateText] = useState(toThaiDateInput());
+      const [lottoType, setLottoType] = useState('รัฐบาลไทย');
+      const [engine, setEngine] = useState('fusion');
+      const [history, setHistory] = useState([]);
+      const [result, setResult] = useState(() => generateNumbers({ eventText: 'ฝันเห็นงูใหญ่สีทอง เลื้อยเข้าบ้านตอนเช้า', dateText: toThaiDateInput(), lottoType: 'รัฐบาลไทย', engine: 'fusion' }));
+
+      const selectedEngine = ENGINES.find(e => e.id === engine);
+
+      const handleGenerate = () => {
+        const next = generateNumbers({ eventText, dateText, lottoType, engine });
+        setResult(next);
+        setHistory(prev => [{ time: new Date().toLocaleString('th-TH'), eventText, lottoType, engine: selectedEngine?.name, result: next }, ...prev].slice(0, 8));
+      };
+
+      const topDigits = result.digitRank.slice(0, 5);
+
+      return (
+        <main className="max-w-6xl mx-auto px-4 py-6 md:py-10">
+          <header className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
+            <div>
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold mb-3">
+                <span>AI Lotto Lab</span>
+                <span className="text-xs bg-emerald-600 text-white rounded-full px-2 py-0.5">HTML + React</span>
+              </div>
+              <h1 className="text-3xl md:text-5xl font-extrabold text-emerald-900 leading-tight">แปลงเหตุการณ์เป็นเลข</h1>
+              <p className="mt-2 text-slate-600 text-lg">ใส่เหตุการณ์ เลือกสูตร แล้วสุ่มเลข 2 ตัว 2 ชุด และ 3 ตัว 2 ชุด</p>
+            </div>
+            <div className="glass rounded-3xl border border-white shadow-sm p-4 text-sm text-slate-600 max-w-md">
+              <b className="text-emerald-800">หมายเหตุ:</b> ระบบนี้เป็นการสร้างเลขเชิงสถิติ/ความบันเทิง ไม่ใช่การทำนายผลจริง ควรกำหนดงบและไม่เล่นเกินตัว
+            </div>
+          </header>
+
+          <section className="grid lg:grid-cols-5 gap-5">
+            <div className="lg:col-span-2 glass rounded-[2rem] border border-white shadow-xl p-5 md:p-6">
+              <h2 className="text-xl font-bold text-emerald-900 mb-4">1) กรอกข้อมูล</h2>
+
+              <label className="block mb-4">
+                <span className="font-semibold text-slate-700">เหตุการณ์ / ความฝัน / เรื่องที่พบ</span>
+                <textarea
+                  value={eventText}
+                  onChange={e => setEventText(e.target.value)}
+                  rows="5"
+                  className="mt-2 w-full rounded-2xl border border-emerald-100 bg-white/80 p-4 outline-none focus:ring-4 focus:ring-emerald-100 focus:border-emerald-400"
+                  placeholder="เช่น ฝันเห็นงู เลขทะเบียน รถชน เหตุการณ์สำคัญ..."
+                />
+              </label>
+
+              <div className="grid md:grid-cols-2 gap-4 mb-4">
+                <label className="block">
+                  <span className="font-semibold text-slate-700">วันที่วิเคราะห์</span>
+                  <input
+                    type="date"
+                    value={dateText}
+                    onChange={e => setDateText(e.target.value)}
+                    className="mt-2 w-full rounded-2xl border border-emerald-100 bg-white/80 p-3 outline-none focus:ring-4 focus:ring-emerald-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-slate-700">ประเภทหวย</span>
+                  <select
+                    value={lottoType}
+                    onChange={e => setLottoType(e.target.value)}
+                    className="mt-2 w-full rounded-2xl border border-emerald-100 bg-white/80 p-3 outline-none focus:ring-4 focus:ring-emerald-100"
+                  >
+                    {LOTTO_TYPES.map(x => <option key={x}>{x}</option>)}
+                  </select>
+                </label>
+              </div>
+
+              <h2 className="text-xl font-bold text-emerald-900 mb-3">2) เลือกสูตร Engine</h2>
+              <div className="space-y-3 mb-5">
+                {ENGINES.map(item => (
+                  <button
+                    key={item.id}
+                    onClick={() => setEngine(item.id)}
+                    className={`w-full text-left rounded-2xl border p-4 transition ${engine === item.id ? 'bg-emerald-600 text-white border-emerald-600 shadow-lg shadow-emerald-200' : 'bg-white/70 hover:bg-white border-emerald-100'}`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="font-bold text-lg">{item.name}</div>
+                      <span className={`text-xs rounded-full px-2 py-1 ${engine === item.id ? 'bg-white/20' : 'bg-emerald-50 text-emerald-700'}`}>{item.tag}</span>
+                    </div>
+                    <div className={`text-sm mt-1 ${engine === item.id ? 'text-emerald-50' : 'text-slate-500'}`}>{item.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={handleGenerate}
+                className="w-full rounded-2xl bg-gradient-to-r from-emerald-700 to-teal-500 text-white font-extrabold text-xl py-4 shadow-xl shadow-emerald-200 hover:scale-[1.01] active:scale-[.99] transition"
+              >
+                วิเคราะห์และสุ่มเลข
+              </button>
+            </div>
+
+            <div className="lg:col-span-3 space-y-5">
+              <section className="glass rounded-[2rem] border border-white shadow-xl p-5 md:p-6">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-5">
+                  <div>
+                    <h2 className="text-2xl font-extrabold text-emerald-900">ผลลัพธ์</h2>
+                    <p className="text-slate-500">สูตรที่ใช้: <b className="text-emerald-700">{selectedEngine?.name}</b> | Seed: {result.seed}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {topDigits.map(x => (
+                      <span key={x.d} className="rounded-full bg-emerald-50 border border-emerald-100 px-3 py-1 font-bold text-emerald-800">
+                        {x.d} <span className="text-xs text-slate-500">{x.s.toFixed(1)}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid md:grid-cols-2 gap-5">
+                  <div className="rounded-[2rem] bg-emerald-50 border border-emerald-100 p-5">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-xl font-extrabold text-emerald-900">เลข 2 ตัว</h3>
+                      <span className="text-sm font-semibold text-emerald-700 bg-white rounded-full px-3 py-1">2 ชุด</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      {result.twoDigits.map((num, i) => (
+                        <div key={num} className="number-card rounded-3xl bg-emerald-700 text-white text-center py-7">
+                          <div className="text-sm opacity-80 mb-1">ชุดที่ {i + 1}</div>
+                          <div className="text-6xl font-extrabold tracking-wider">{num}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-[2rem] bg-teal-50 border border-teal-100 p-5">
+                    <div className="flex items-center justify-between mb-4">
+                      <h3 className="text-xl font-extrabold text-teal-900">เลข 3 ตัว</h3>
+                      <span className="text-sm font-semibold text-teal-700 bg-white rounded-full px-3 py-1">2 ชุด</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      {result.threeDigits.map((num, i) => (
+                        <div key={num} className="number-card rounded-3xl bg-teal-700 text-white text-center py-7">
+                          <div className="text-sm opacity-80 mb-1">ชุดที่ {i + 1}</div>
+                          <div className="text-6xl font-extrabold tracking-wider">{num}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <section className="grid md:grid-cols-2 gap-5">
+                <div className="glass rounded-[2rem] border border-white shadow-xl p-5">
+                  <h3 className="text-xl font-extrabold text-emerald-900 mb-3">เลขเด่น / เลขรอง</h3>
+                  <div className="mb-4">
+                    <div className="text-sm text-slate-500 mb-2">เลขเด่น</div>
+                    <div className="flex gap-3">
+                      {result.mainDigits.map(d => <div key={d} className="w-16 h-16 rounded-2xl bg-emerald-700 text-white grid place-items-center text-3xl font-extrabold">{d}</div>)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-sm text-slate-500 mb-2">เลขรอง</div>
+                    <div className="flex gap-3">
+                      {result.supportDigits.map(d => <div key={d} className="w-14 h-14 rounded-2xl bg-white border border-emerald-100 text-emerald-800 grid place-items-center text-2xl font-extrabold">{d}</div>)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="glass rounded-[2rem] border border-white shadow-xl p-5">
+                  <h3 className="text-xl font-extrabold text-emerald-900 mb-3">คำอธิบาย Logic</h3>
+                  <ol className="list-decimal pl-5 space-y-2 text-slate-600">
+                    <li>นำข้อความเหตุการณ์ไป normalize และแปลงตัวอักษรเป็นเลข 0–9</li>
+                    <li>ผสมวันที่ ประเภทหวย และสูตร Engine เป็นค่า seed</li>
+                    <li>คำนวณคะแนนเลข 0–9 จากสูตรที่เลือก</li>
+                    <li>เลือกเลขเด่น/เลขรอง แล้วสร้างเลข 2 ตัวและ 3 ตัว</li>
+                    <li>จัดอันดับและเลือกเลขที่หลากหลายไม่ซ้ำ pattern กัน</li>
+                  </ol>
+                </div>
+              </section>
+
+              {history.length > 0 && (
+                <section className="glass rounded-[2rem] border border-white shadow-xl p-5">
+                  <h3 className="text-xl font-extrabold text-emerald-900 mb-3">ประวัติการสุ่มล่าสุด</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="text-left text-slate-500 border-b">
+                          <th className="py-2 pr-3">เวลา</th>
+                          <th className="py-2 pr-3">สูตร</th>
+                          <th className="py-2 pr-3">2 ตัว</th>
+                          <th className="py-2 pr-3">3 ตัว</th>
+                          <th className="py-2 pr-3">เหตุการณ์</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {history.map((h, idx) => (
+                          <tr key={idx} className="border-b last:border-0">
+                            <td className="py-2 pr-3 whitespace-nowrap">{h.time}</td>
+                            <td className="py-2 pr-3 whitespace-nowrap">{h.engine}</td>
+                            <td className="py-2 pr-3 font-bold text-emerald-700">{h.result.twoDigits.join(', ')}</td>
+                            <td className="py-2 pr-3 font-bold text-teal-700">{h.result.threeDigits.join(', ')}</td>
+                            <td className="py-2 pr-3 max-w-[260px] truncate">{h.eventText}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+            </div>
+          </section>
+        </main>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
